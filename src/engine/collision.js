@@ -1,36 +1,58 @@
 import { sin, cos, abs, clamp } from './math.js';
 
+const camOut = new Float32Array(14);
+
 export function sceneCamera([x, z, a, b, floor], width, height, extra = 0) {
   const y = 1.516 + (floor === 1 ? 3.24 : floor === 2 ? clamp((z - 19.85) / 5.4, 0, 1) * 3.24 : 0);
   const aspect = width / height;
   const ly = 1 / (0.617 * clamp(Math.pow(1.5 / aspect, 0.45), 0.815, 1.87)) * Math.pow(1.13, extra);
-  return [
-    x, y, z,
-    cos(a), 0, -sin(a),
-    -sin(a) * sin(b), cos(b), -cos(a) * sin(b),
-    sin(a) * cos(b), sin(b), cos(a) * cos(b),
-    ly / aspect, ly,
-  ];
+  const ca = cos(a), sa = sin(a), cb = cos(b), sb = sin(b);
+  camOut[0] = x; camOut[1] = y; camOut[2] = z;
+  camOut[3] = ca; camOut[4] = 0; camOut[5] = -sa;
+  camOut[6] = -sa * sb; camOut[7] = cb; camOut[8] = -ca * sb;
+  camOut[9] = sa * cb; camOut[10] = sb; camOut[11] = ca * cb;
+  camOut[12] = ly / aspect; camOut[13] = ly;
+  return camOut;
 }
 
+// Flat typed-array spatial hash (avoids allocating thousands of small JS arrays)
 export function indexWalls(walls) {
-  const cells = new Map();
-  for (const [a, b, c, d, l] of walls) {
-    const r = 0.162;
-    const f = [a - r, b + r, c - r, d + r];
-    for (let ix = Math.floor(f[0]); ix <= f[1]; ix++) {
-      for (let iz = Math.floor(f[2]); iz <= f[3]; iz++) {
+  const count = walls.length;
+  const boxes = new Float32Array(count * 4);
+  const tmpCells = new Map();
+  const r = 0.162;
+
+  for (let idx = 0; idx < count; idx++) {
+    const [a, b, c, d, l] = walls[idx];
+    const x0 = a - r, x1 = b + r, z0 = c - r, z1 = d + r;
+    const off = idx * 4;
+    boxes[off] = x0;
+    boxes[off + 1] = x1;
+    boxes[off + 2] = z0;
+    boxes[off + 3] = z1;
+    for (let ix = Math.floor(x0); ix <= x1; ix++) {
+      for (let iz = Math.floor(z0); iz <= z1; iz++) {
         const id = l * 100000 + iz * 100 + ix;
-        if (!cells.has(id)) cells.set(id, []);
-        cells.get(id).push(f);
+        let list = tmpCells.get(id);
+        if (!list) {
+          list = [];
+          tmpCells.set(id, list);
+        }
+        list.push(off);
       }
     }
   }
-  return cells;
+
+  const cells = new Map();
+  for (const [id, list] of tmpCells) cells.set(id, new Int32Array(list));
+  tmpCells.clear();
+  return { boxes, cells };
 }
 
-export function updatePosition(p, walls, dx, dz, doorOpenAmt = 0, backDoorOpenAmt = 0) {
+export function updatePosition(p, wallIdx, dx, dz, doorOpenAmt = 0, backDoorOpenAmt = 0) {
   const q = p.slice();
+  const { boxes, cells } = wallIdx;
+
   function step(sx, sz) {
     const x = q[0] + sx;
     const z = q[1] + sz;
@@ -64,17 +86,18 @@ export function updatePosition(p, walls, dx, dz, doorOpenAmt = 0, backDoorOpenAm
       if (z >= 25.25) l = 1;
       if (z < 19.85) l = 0;
     }
-    const list = walls.get(l * 100000 + Math.floor(z) * 100 + Math.floor(x));
+    const list = cells.get(l * 100000 + Math.floor(z) * 100 + Math.floor(x));
     if (list) {
       for (let i = 0; i < list.length; i++) {
-        const a = list[i];
-        if (x > a[0] && x < a[1] && z > a[2] && z < a[3]) return;
+        const off = list[i];
+        if (x > boxes[off] && x < boxes[off + 1] && z > boxes[off + 2] && z < boxes[off + 3]) return;
       }
     }
     q[0] = x;
     q[1] = z;
     q[4] = l;
   }
+
   const n = Math.ceil(Math.hypot(dx, dz) / 0.048);
   for (let i = 0; i < n; i++) {
     if (dx) step(dx / n, 0);

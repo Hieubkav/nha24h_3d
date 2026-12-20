@@ -4,7 +4,16 @@ export function planXY(x, z, l) {
   return [l === 1 ? 475 + x * 11 : 190 + x * 11, 720 - z * 8.4];
 }
 
+export function clearPlan(canvas) {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
 export function drawPlan(canvas, pos3) {
+  if (canvas.width !== 510 || canvas.height !== 1210) {
+    canvas.width = 510;
+    canvas.height = 1210;
+  }
   const c = canvas.getContext('2d');
   c.clearRect(0, 0, 510, 1210);
   const fill = (x, y, w, h, co) => { c.fillStyle = co; c.fillRect(x, y, w, h); };

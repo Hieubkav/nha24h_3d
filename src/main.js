@@ -4,7 +4,7 @@ import { sceneCamera, updatePosition, getPlace } from './engine/collision.js';
 import { loadAssets } from './engine/assets.js';
 import { createRenderer } from './engine/renderer.js';
 import { views } from './world/views.js';
-import { planXY, drawPlan } from './ui/minimap.js';
+import { planXY, drawPlan, clearPlan } from './ui/minimap.js';
 import { initMenus } from './ui/menu.js';
 
 const $ = id => document.getElementById(id);
@@ -157,6 +157,7 @@ function openPanel(p) {
 for (const p of [help, panel, menu]) {
   p.querySelector('[data-close]').onclick = () => p.close();
   p.onclose = () => {
+    if (p === panel) clearPlan($('plan'));
     modal = null;
     screen3d.focus({ preventScroll: true });
     requestFrame();
@@ -476,6 +477,12 @@ function frame(now) {
 
 function refreshMotion() { $('flicker').setAttribute('aria-checked', String(motionLamp)); requestFrame(); }
 $('flicker').onclick = () => { motionLamp = !motionLamp; refreshMotion(); };
+const lowRamMode = (() => { try { return localStorage.getItem('nha_low_ram') === '1'; } catch { return false; } })();
+$('lowram').setAttribute('aria-checked', String(lowRamMode));
+$('lowram').onclick = () => {
+  try { localStorage.setItem('nha_low_ram', lowRamMode ? '0' : '1'); } catch {}
+  location.reload();
+};
 gentle.addEventListener?.('change', () => { if (gentle.matches) { motionLamp = false; refreshMotion(); } });
 $('act').onclick = interact;
 $('home').onclick = () => jumpTo(homeIndex);
@@ -662,7 +669,7 @@ async function boot() {
   try {
     const assets = await loadAssets();
     cleanView = false;
-    world3d = createRenderer(screen3d, assets);
+    world3d = createRenderer(screen3d, assets, { lowRam: lowRamMode });
     // Free decoded reference Image objects immediately after GPU texture upload
     for (let i = 0; i < assets.length; i++) {
       if (assets[i]) assets[i].src = '';

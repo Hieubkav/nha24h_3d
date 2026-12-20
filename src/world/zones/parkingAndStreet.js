@@ -87,9 +87,9 @@ export function buildParkingSkyAndStreet(b) {
           rod(a, add(a, mul(sub(b2, a), 0.54)), 0.028, k > 0 ? ink : chrome, 4);
           if (k < 0) {
             rod([i * 0.117, r, wz], [i * 0.124, 0.319, -0.063], 0.029, ink);
-            for (let j = 3; j < 10; j++) {
+            for (let j = 4; j < 10; j += 2) {
               const p = add(a, mul(sub(b2, a), j / 11));
-              rod(p, add(p, [0, 0.016, 0.009]), 0.033, 0x999999, 4);
+              rod(p, add(p, [0, 0.018, 0.01]), 0.034, 0x999999, 4);
             }
           }
         }
@@ -260,7 +260,7 @@ export function buildParkingSkyAndStreet(b) {
     for (let j = -6; j <= 6; j++) {
       const x = j * 10.6 + 7.321;
       palm(x, -40.23);
-      for (let i = 0; i < 22; i++) ball(x + R(-5.3, 5.3), R(0.525, 0.707), -40 + R(-0.829, 0.829), R(0.75, 2.117), R(0.329, 0.936), R(0.68, 1.034), pick([0x50711d, 0x769024, 0x50672c, 0x708731]), 17, 'leaf');
+      for (let i = 0; i < 14; i++) ball(x + R(-5.3, 5.3), R(0.525, 0.707), -40 + R(-0.829, 0.829), R(0.95, 2.35), R(0.36, 0.96), R(0.75, 1.12), pick([0x50711d, 0x769024, 0x50672c, 0x708731]), 17, 'leaf');
       if (j % 2 === 0) {
         const a = x - 3;
         rod([a, 0.17, -39.6], [a, 8.426, -39.6], 0.135, 0xb0b2a9, 4, 0.67);
@@ -279,7 +279,7 @@ export function buildParkingSkyAndStreet(b) {
       for (let j = 0; j < 9; j++) {
         const a = rand() * PI * 2, tip = [x + cos(a) * R(0.837, 2.618), h + R(-0.287, 1.676), z + sin(a) * 2.152];
         rod([x + 0.128, h * 0.605, z - 0.184], tip, 0.135, 0x42382c, 0, 0.279);
-        for (let t = 0; t < 13; t++) ball(tip[0] + R(-1.45, 1.45), tip[1] + R(-0.81, 0.759), tip[2] + R(-0.91, 0.937), R(0.934, 1.743), R(0.474, 1.014), 1.084, pick([0x2d4322, 0x455534, 0x596822, 0x2e452b]), 17, 'leaf', a);
+        for (let t = 0; t < 8; t++) ball(tip[0] + R(-1.45, 1.45), tip[1] + R(-0.81, 0.759), tip[2] + R(-0.91, 0.937), R(1.12, 1.98), R(0.54, 1.12), 1.24, pick([0x2d4322, 0x455534, 0x596822, 0x2e452b]), 17, 'leaf', a);
       }
     }
     for (const x of [-43, -31, -21.1, -12.4, -7.94, 8.075, 14.191, 25.181, 38.871]) planeTree(x, -27.127, R(6.729, 8.716));

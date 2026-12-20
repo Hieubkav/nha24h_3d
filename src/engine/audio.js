@@ -1,10 +1,15 @@
 let audioCtx = null;
+let suspendTimer = 0;
 
 function getAudioCtx() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
   if (!audioCtx) audioCtx = new AC();
   if (audioCtx.state === 'suspended') audioCtx.resume();
+  clearTimeout(suspendTimer);
+  suspendTimer = setTimeout(() => {
+    if (audioCtx && audioCtx.state === 'running') audioCtx.suspend().catch(() => {});
+  }, 3000);
   return audioCtx;
 }
 

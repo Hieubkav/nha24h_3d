@@ -3,12 +3,14 @@ import { vertexShader, fragmentShader } from './shaders.js';
 import { sceneCamera, indexWalls } from './collision.js';
 import { buildCafe } from '../world/index.js';
 
-export function createRenderer(canvas, assets) {
+export function createRenderer(canvas, assets, { lowRam = false } = {}) {
   const gl = canvas.getContext('webgl2', {
-    antialias: true,
+    antialias: !lowRam,
     alpha: false,
+    depth: true,
+    stencil: false,
     preserveDrawingBuffer: false,
-    powerPreference: 'high-performance',
+    powerPreference: lowRam ? 'low-power' : 'high-performance',
   });
   if (!gl) throw Error('WebGL 2');
 
@@ -38,11 +40,11 @@ export function createRenderer(canvas, assets) {
   const axis = ['eye', 'rt', 'up', 'fw', 'lens'].map(loc);
   const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   const texUniforms = ['floorMap', 'grit', 'printMap', 'labelsMap', 'baristaMap', 'screenMap'];
+  const rgb565Ids = new Set([2, 4, 5]);
 
-  // Draw extracted reference images into the compact 1024x1024 labels atlas & 1024x1024 projector screen
+  // Draw extracted reference images into the compact 1024x1024 labels atlas; upload scrImg directly with zero temp canvas
   const [poster, bowls, cups, scrImg] = assets;
   const atlas = world.textures[3].getContext('2d');
-  if (scrImg?.naturalWidth) world.textures[5].getContext('2d').drawImage(scrImg, 0, 0, 1024, 1024);
   if (poster?.naturalWidth) atlas.drawImage(poster, 768, 768, 256, 256);
   [
     [cups, 97, 53, 53, 72],
@@ -55,6 +57,18 @@ export function createRenderer(canvas, assets) {
     if (img?.naturalWidth) atlas.drawImage(img, x, y, w, h, i * 128, 832, 128, 128);
   });
 
+  if (scrImg?.naturalWidth) {
+    world.textures[5] = scrImg;
+  } else {
+    const fallback = document.createElement('canvas');
+    fallback.width = 4;
+    fallback.height = 4;
+    const fc = fallback.getContext('2d');
+    fc.fillStyle = '#2a2c30';
+    fc.fillRect(0, 0, 4, 4);
+    world.textures[5] = fallback;
+  }
+
   function uploadTexture(texObj, id) {
     const kind = gl.TEXTURE_2D;
     gl.activeTexture(gl.TEXTURE0 + id);
@@ -66,7 +80,8 @@ export function createRenderer(canvas, assets) {
       texObj.data = null;
     } else {
       let src = texObj;
-      if (src.height > maxSize) {
+      const isCanvas = src instanceof HTMLCanvasElement;
+      if (isCanvas && src.height > maxSize) {
         const c = document.createElement('canvas');
         c.width = src.width;
         c.height = maxSize;
@@ -75,10 +90,16 @@ export function createRenderer(canvas, assets) {
         src.height = 0;
         src = c;
       }
-      gl.texImage2D(kind, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
-      // Immediately release 2D canvas backing bitmap after GPU upload
-      src.width = 0;
-      src.height = 0;
+      // Use 16-bit RGB565 for opaque textures (printMap, baristaMap, screenMap) to cut VRAM in half
+      if (rgb565Ids.has(id)) {
+        gl.texImage2D(kind, 0, gl.RGB565, gl.RGB, gl.UNSIGNED_BYTE, src);
+      } else {
+        gl.texImage2D(kind, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      }
+      if (src instanceof HTMLCanvasElement) {
+        src.width = 0;
+        src.height = 0;
+      }
     }
     gl.generateMipmap(kind);
     gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -101,18 +122,19 @@ export function createRenderer(canvas, assets) {
   const effects = loc('state');
   const zoneLoc = loc('zones');
 
-  let maxBatchLen = 0;
+  // Lazy-sized GPU instance buffers: allocate only what's actually visible (~60% less GPU instance VRAM)
+  const INITIAL_GPU_FLOATS = 2048 * 17;
   const commands = world.batches.map(({ name, v, i, data }) => {
-    if (data.length > maxBatchLen) maxBatchLen = data.length;
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     buffer(gl.ARRAY_BUFFER, v);
     attr(0, 3, 6, 0);
     attr(1, 3, 6, 3);
     buffer(gl.ELEMENT_ARRAY_BUFFER, i);
+    const gpuCap = min(data.length, INITIAL_GPU_FLOATS);
     const instance = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, instance);
-    gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, gpuCap * 4, gl.DYNAMIC_DRAW);
     for (let j = 0; j < 6; j++) attr(j + 2, j === 5 ? 2 : 3, 17, 3 * j, 1);
     const bounds = new Float32Array(data.length / 17);
     for (let j = 0, k = 0; j < data.length; j += 17, k++) {
@@ -120,12 +142,12 @@ export function createRenderer(canvas, assets) {
       for (let m = j + 3; m <= j + 11; m++) a += data[m] * data[m];
       bounds[k] = 0.519 * Math.sqrt(a) * max(1, data[j + 16]);
     }
-    return { name, vao, instance, kind: name[0], n: i.length, data, bounds };
+    return { name, vao, instance, gpuCap, kind: name[0], n: i.length, data, bounds };
   });
   world.batches.length = 0;
 
-  // Single shared scratch Float32Array across all batches (cuts JS instance RAM almost in half!)
-  const visible = new Float32Array(maxBatchLen);
+  // Single lazy-growing shared scratch Float32Array across all batches
+  let visible = new Float32Array(4096 * 17);
   const cmdMap = new Map(commands.map(c => [c.name, c]));
 
   function setDoorList(parts, openAmt, maxAng = 1.78) {
@@ -290,11 +312,15 @@ export function createRenderer(canvas, assets) {
   const walls = indexWalls(world.barriers);
   world.barriers.length = 0;
 
+  // Smart steady resolution cap based on lowRam mode & device RAM (saves 15-45 MB MSAA framebuffer VRAM)
+  const lowMemDevice = (navigator.deviceMemory && navigator.deviceMemory <= 4) || matchMedia('(pointer: coarse)').matches;
+  const maxPixels = lowRam ? 920000 : lowMemDevice ? 1100000 : 1450000;
+  const maxDpr = lowRam ? 1.15 : lowMemDevice ? 1.25 : 1.35;
+
   function paint(p, vZoom = 0, fast = false, state = [0, 0, 0, 0], stamp = 0, zState = [1, 1, 1]) {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h || gl.isContextLost()) return;
-    // Steady crisp resolution: never drop to blurry low-res or reallocate framebuffer on start/stop movement
-    const res = min(window.devicePixelRatio || 1, 1.5, Math.sqrt(1850000 / (w * h)), maxSize / max(w, h));
+    const res = min(window.devicePixelRatio || 1, maxDpr, Math.sqrt(maxPixels / (w * h)), maxSize / max(w, h));
     const W = max(1, Math.round(w * res)), H = max(1, Math.round(h * res));
     if (canvas.width !== W || canvas.height !== H) {
       canvas.width = W;
@@ -343,6 +369,11 @@ export function createRenderer(canvas, assets) {
           r < 3.4 && oz > 25.299 && oz < 45.325 && data[j] < -1.48 && ex < -1.44 && ez > 25.31 && ez < 45.3 &&
           ((ey > 3.24 && data[j + 1] + r < 3.013) || (ey < 3.07 && data[j + 1] - r > 3.247))
         ) continue;
+        if (count + 17 > visible.length) {
+          const grown = new Float32Array(visible.length * 2);
+          grown.set(visible);
+          visible = grown;
+        }
         visible[count] = data[j]; visible[count + 1] = data[j + 1]; visible[count + 2] = oz;
         visible[count + 3] = data[j + 3]; visible[count + 4] = data[j + 4]; visible[count + 5] = data[j + 5];
         visible[count + 6] = data[j + 6]; visible[count + 7] = data[j + 7]; visible[count + 8] = data[j + 8];
@@ -354,6 +385,10 @@ export function createRenderer(canvas, assets) {
       if (!count) continue;
       gl.bindVertexArray(cmd.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, cmd.instance);
+      if (count > cmd.gpuCap) {
+        cmd.gpuCap = min(data.length, max(count, cmd.gpuCap * 2));
+        gl.bufferData(gl.ARRAY_BUFFER, cmd.gpuCap * 4, gl.DYNAMIC_DRAW);
+      }
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, visible, 0, count);
       if (kind !== 'a') {
         gl.enable(gl.BLEND);

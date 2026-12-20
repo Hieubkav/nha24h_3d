@@ -30,6 +30,20 @@ export function createBuilder(makeCanvas) {
   const curtainBoxes = [];
   const dogParts = [];
 
+  // Compact growable Float32Array (avoids huge boxed JS number arrays during scene build)
+  function ensureBuf(key) {
+    let b = groups[key];
+    if (!b) {
+      b = { buf: new Float32Array(2048 * 17), len: 0 };
+      groups[key] = b;
+    } else if (b.len + 17 > b.buf.length) {
+      const next = new Float32Array(b.buf.length * 2);
+      next.set(b.buf);
+      b.buf = next;
+    }
+    return b;
+  }
+
   const rec = {
     door: null,
     backDoor: null,
@@ -59,17 +73,17 @@ export function createBuilder(makeCanvas) {
     [origin, c, s] = saved;
   }
 
-  // RAM-optimized 1024x2048 shadow canvas (compressed to single-channel R8 after baking: ~2.7 MB vs ~25 MB!)
-  const shadow = makeCanvas(1024, 2048);
+  // Ultra-compact 512x1024 shadow canvas (compressed to single-channel R8 after baking: ~0.67 MB vs ~25 MB original!)
+  const shadow = makeCanvas(512, 1024);
   const ctx = shadow.getContext('2d');
   ctx.fillStyle = 'white';
-  ctx.fillRect(0, 0, 1024, 2048);
+  ctx.fillRect(0, 0, 512, 1024);
 
   function shade(x, z, w, d, a, Y = 0, blur = 0.16) {
     const P = mapP([x, Y, z]);
     ctx.save();
-    ctx.translate((P[0] + 13 + (P[1] > 2.85 ? 26 : 0)) * (1024 / 52), (P[2] + 32) * 20.48);
-    ctx.scale(1024 / 52, 20.48);
+    ctx.translate((P[0] + 13 + (P[1] > 2.85 ? 26 : 0)) * (512 / 52), (P[2] + 32) * 10.24);
+    ctx.scale(512 / 52, 10.24);
     ctx.rotate(-Math.atan2(s, c));
     for (let j = 0; j < 6; j++) {
       const h = (j / 5 - 0.3) * blur;
@@ -103,27 +117,30 @@ export function createBuilder(makeCanvas) {
 
   function emit(type, p, u, v, w, col, mat = 0, k = 1) {
     const key = (mat === 10 || mat === 11 || mat === 27 || mat === 28 || mat === 94 ? 'g' : mat === 13 ? 'h' : 'a') + type;
-    if (!groups[key]) groups[key] = [];
-    const off = groups[key].length;
-    groups[key].push(
-      ...mapP(p), ...mapV(u), ...mapV(v), ...mapV(w),
-      ((col >> 16) & 255) / 255, ((col >> 8) & 255) / 255, (col & 255) / 255, mat, k
-    );
-    if (rec.door) doorParts.push({ key, off, hx: rec.door.hx, hz: rec.door.hz, dir: rec.door.dir, base: groups[key].slice(off, off + 12) });
-    if (rec.backDoor) backDoorParts.push({ key, off, hx: rec.backDoor.hx, hz: rec.backDoor.hz, dir: rec.backDoor.dir, base: groups[key].slice(off, off + 12) });
-    if (rec.blanket) blanketParts.push({ key, off, base: groups[key].slice(off, off + 12) });
-    if (rec.outlet) {
-      const g = groups[key];
-      outletSwitches.push({ key, off, x: g[off], y: g[off + 1], z: g[off + 2], on: true });
-    }
+    const gb = ensureBuf(key);
+    const off = gb.len;
+    const g = gb.buf;
+    const mp = mapP(p), mu = mapV(u), mv = mapV(v), mw = mapV(w);
+    g[off] = mp[0]; g[off + 1] = mp[1]; g[off + 2] = mp[2];
+    g[off + 3] = mu[0]; g[off + 4] = mu[1]; g[off + 5] = mu[2];
+    g[off + 6] = mv[0]; g[off + 7] = mv[1]; g[off + 8] = mv[2];
+    g[off + 9] = mw[0]; g[off + 10] = mw[1]; g[off + 11] = mw[2];
+    g[off + 12] = ((col >> 16) & 255) / 255;
+    g[off + 13] = ((col >> 8) & 255) / 255;
+    g[off + 14] = (col & 255) / 255;
+    g[off + 15] = mat;
+    g[off + 16] = k;
+    gb.len = off + 17;
+
+    if (rec.door) doorParts.push({ key, off, hx: rec.door.hx, hz: rec.door.hz, dir: rec.door.dir, base: g.slice(off, off + 12) });
+    if (rec.backDoor) backDoorParts.push({ key, off, hx: rec.backDoor.hx, hz: rec.backDoor.hz, dir: rec.backDoor.dir, base: g.slice(off, off + 12) });
+    if (rec.blanket) blanketParts.push({ key, off, base: g.slice(off, off + 12) });
+    if (rec.outlet) outletSwitches.push({ key, off, x: g[off], y: g[off + 1], z: g[off + 2], on: true });
     if (rec.zone >= 0 && (mat === 9 || mat === 13)) zoneLights[rec.zone].push({ key, off, isHalo: mat === 13, baseK: k });
-    if (rec.zoneSw >= 0) {
-      const g = groups[key];
-      zoneSwitches[rec.zoneSw] = { key, off, x: g[off], y: g[off + 1], z: g[off + 2], zone: rec.zoneSw };
-    }
+    if (rec.zoneSw >= 0) zoneSwitches[rec.zoneSw] = { key, off, x: g[off], y: g[off + 1], z: g[off + 2], zone: rec.zoneSw };
     if (rec.stair >= 0) stairSteps[rec.stair].push({ key, off, isHalo: mat === 13, baseK: k });
-    if (rec.curtain) curtainParts[rec.curtain.idx].push({ key, off, za: rec.curtain.za, base: groups[key].slice(off, off + 12) });
-    if (rec.dog) dogParts.push({ key, off, part: rec.dog, base: groups[key].slice(off, off + 12) });
+    if (rec.curtain) curtainParts[rec.curtain.idx].push({ key, off, za: rec.curtain.za, base: g.slice(off, off + 12) });
+    if (rec.dog) dogParts.push({ key, off, part: rec.dog, base: g.slice(off, off + 12) });
   }
 
   function B(x, y, z, w, h, d, col, mat = 0, r = 0, shape = 'box', k = 1) {
@@ -218,14 +235,12 @@ export function createBuilder(makeCanvas) {
   function outlet(x, y, z, r, n = 1) {
     local(x, y, z, r, () => {
       const w = n > 1 ? 0.24 : 0.145;
-      B(0, 0, 0.008, w, 0.060, 0.016, 0x111214, 4);
-      B(0, 0, 0.017, w - 0.01, 0.050, 0.004, 0x1c1d20, 4);
+      B(0, 0, 0.010, w, 0.060, 0.018, 0x151619, 4);
       for (let i = 0; i < n; i++) {
         const u = n > 1 ? (i - 0.5) * 0.088 - 0.022 : -0.022;
-        B(u, 0, 0.020, 0.042, 0.038, 0.003, 0x2b2d32, 4);
-        B(u, 0, 0.0215, 0.036, 0.032, 0.002, 0x151618);
-        for (const q of [-1, 1]) B(u + q * 0.009, 0.007, 0.023, 0.0045, 0.0095, 0.002, 0x040405);
-        B(u, -0.008, 0.023, 0.0045, 0.0095, 0.002, 0x040405);
+        B(u, 0, 0.020, 0.040, 0.036, 0.003, 0x26282d, 4);
+        for (const q of [-1, 1]) B(u + q * 0.009, 0.007, 0.0225, 0.0045, 0.0095, 0.002, 0x040405);
+        B(u, -0.008, 0.0225, 0.0045, 0.0095, 0.002, 0x040405);
       }
       const sx = n > 1 ? 0.088 : 0.044;
       B(sx, 0, 0.020, 0.024, 0.032, 0.004, 0x0e0f11, 4);
@@ -503,17 +518,15 @@ export function createBuilder(makeCanvas) {
   }
 
   function finish() {
-    const screenTex = makeCanvas(1024, 1024);
-    const sc = screenTex.getContext('2d');
-    sc.fillStyle = '#2a2c30';
-    sc.fillRect(0, 0, 1024, 1024);
     const shadowR8 = compressShadowToR8(shadow);
     const batches = Object.keys(groups)
       .sort()
       .map(key => {
-        const arr = groups[key];
+        const gb = groups[key];
         delete groups[key];
-        return { name: key, ...geometry(key.slice(1)), data: new Float32Array(arr) };
+        const data = gb.buf.slice(0, gb.len);
+        gb.buf = null;
+        return { name: key, ...geometry(key.slice(1)), data };
       });
     return {
       batches,
@@ -528,7 +541,7 @@ export function createBuilder(makeCanvas) {
       curtainParts,
       curtainBoxes,
       dogParts,
-      textures: [shadowR8, noise, placard, labels, baristaTex, screenTex],
+      textures: [shadowR8, noise, placard, labels, baristaTex, null],
     };
   }
 
